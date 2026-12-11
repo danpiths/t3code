@@ -9,6 +9,7 @@ import {
   type EnvironmentId,
   type McpGatewayServer,
   type McpServerConfig,
+  type McpServerProjectOverride,
   type ProjectId,
   type ServerSettings,
 } from "@t3tools/contracts";
@@ -51,10 +52,12 @@ import { Button, InlineButton } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
+import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { useMcpServerDialog } from "./McpServerDialog";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
+import { useSetProjectMcpServerEnabled } from "./useScopedSettings";
 import {
   classifyMcpServerGroup,
   configOf,
@@ -103,7 +106,7 @@ export function ToolsSettingsPanel() {
 function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const m = useMessages();
-  const { scope, groups } = useSettingsScope();
+  const { scope, groups, target } = useSettingsScope();
   const navigate = useNavigate();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   // Changing servers and reading other agents' configs both need the providers permission.
@@ -155,15 +158,11 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
   });
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings);
-  // Environment servers can only be edited under All projects.
-  const canEdit = canManage && canWriteSettings && settings !== null && !projectScoped;
-  const editDisabledReason = !canManage
-    ? undefined
-    : !canWriteSettings
+  const canEdit = canManage && canWriteSettings && settings !== null;
+  const editDisabledReason =
+    canManage && !canWriteSettings
       ? gt`This connection lacks permission to change settings on the selected environment.`
-      : projectScoped
-        ? gt`MCP servers apply to the whole environment. Select All projects to change them.`
-        : undefined;
+      : undefined;
   const policy = useManagedPolicy(environmentId);
   // A locked server keeps its sign-in too: removing it would sign out, then fail to save.
   const managed = policy && gt`Managed by ${{ organization: policy.organization }}.`;
@@ -171,109 +170,191 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
     isManagedSettingPath(policy, `mcpServers.${name}`) ? managed : undefined;
   const addLockedReason = policy?.lockedSettings.includes("mcpServers") ? managed : undefined;
 
+  const needsAttention =
+    canManage && settings && failures.length > 0 ? (
+      <SettingsSection id="mcp-failures" title={gt`Needs attention`}>
+        {failures.map(
+          ({ name, instanceId, provider, signIn, canDisable, definedBy, projectId }) => {
+            const checkout = projectId ? checkouts.get(projectId) : undefined;
+            const projectTransport = projectId
+              ? settings.projectSettingsOverrides[projectId]?.mcpServers?.[name]?.transport
+              : undefined;
+            const config = definedBy === "settings" ? configOf(configs, name) : undefined;
+            const source = config
+              ? { transport: config.transport }
+              : definedBy === "project" && projectId && projectTransport
+                ? {
+                    projectId,
+                    projectLabel: checkout?.workspaceRoot ?? projectId,
+                    transport: projectTransport,
+                  }
+                : definedBy === "agent" && canDisable && !isT3McpServer(settings, name)
+                  ? ("agent" as const)
+                  : null;
+            const path =
+              definedBy === "agent"
+                ? "disabledAgentMcpServers"
+                : definedBy === "project"
+                  ? `projectSettingsOverrides.${projectId}.mcpServers.${name}`
+                  : `mcpServers.${name}`;
+            const locked = isManagedSettingPath(policy, path) ? managed : undefined;
+            return (
+              <SettingsRow
+                key={JSON.stringify([instanceId, name, definedBy, projectId])}
+                title={
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span aria-hidden className="size-2 shrink-0 rounded-full bg-warning" />
+                      <span className="min-w-0 break-all">{name}</span>
+                    </span>
+                    {projectId ? (
+                      <span className="min-w-0 break-all text-xs text-muted-foreground">
+                        {checkout?.label ?? projectId}
+                      </span>
+                    ) : null}
+                  </span>
+                }
+                description={
+                  signIn ? (
+                    <span className="flex flex-wrap gap-x-2">
+                      {gt`${{ provider }} needs a sign-in`}
+                      <InlineButton
+                        onClick={() => {
+                          const ref = scopeThreadRef(environmentId, signIn.threadId);
+                          void navigate({
+                            to: "/$environmentId/$threadId",
+                            params: buildThreadRouteParams(
+                              resolveThreadOpenRoute(ref, readThreadShell(ref), false),
+                            ),
+                          });
+                        }}
+                      >{gt`Open thread`}</InlineButton>
+                    </span>
+                  ) : (
+                    gt`Failed to start in ${{ provider }}`
+                  )
+                }
+                control={
+                  <div className="flex items-center gap-3">
+                    <McpSessionSignIn environmentId={environmentId} server={name} target={signIn} />
+                    {source ? (
+                      <EditControl
+                        lockedReason={locked}
+                        disabledReason={
+                          definedBy === "project" && canWriteSettings
+                            ? undefined
+                            : editDisabledReason
+                        }
+                      >
+                        <RemoveMcpServer
+                          environmentId={environmentId}
+                          name={name}
+                          source={source}
+                          disabled={
+                            locked !== undefined ||
+                            (definedBy === "project" ? !canWriteSettings : !canEdit)
+                          }
+                        />
+                      </EditControl>
+                    ) : null}
+                  </div>
+                }
+              />
+            );
+          },
+        )}
+      </SettingsSection>
+    ) : null;
+
+  const rememberedApprovalsSection =
+    rememberedApprovals.length > 0 ? (
+      <FoldedSettingsSection
+        id="remembered-tool-approvals"
+        title={m(T3_TOOLS_TITLE)}
+        summary={m(alwaysAllowedCount(rememberedApprovals.length))}
+      >
+        {rememberedApprovals.map((approval) => {
+          const checkout = checkouts.get(approval.projectId)?.label ?? approval.projectId;
+          const provider =
+            settings?.providerInstances[approval.instanceId]?.displayName ??
+            (approval.instanceId === "codex" ? "Codex" : approval.instanceId);
+          const detail = [checkout, provider].join(" · ");
+          return (
+            <SettingsRow
+              key={codexMcpToolApprovalKey(approval)}
+              title={approval.tool}
+              description={detail}
+              control={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!canWriteSettings}
+                  aria-label={`${gt`Revoke approval for ${{ tool: approval.tool }}`} · ${detail}`}
+                  onClick={() =>
+                    void updateSettings({
+                      environmentId,
+                      input: { patch: { revokeCodexMcpToolApprovals: [approval] } },
+                    })
+                  }
+                >
+                  <T>Revoke</T>
+                </Button>
+              }
+            />
+          );
+        })}
+        <div className="flex justify-end px-3 py-2 sm:px-4">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={!canWriteSettings}
+            onClick={() =>
+              void updateSettings({
+                environmentId,
+                input: { patch: { revokeCodexMcpToolApprovals: rememberedApprovals } },
+              })
+            }
+          >
+            <T>Reset all</T>
+          </Button>
+        </div>
+      </FoldedSettingsSection>
+    ) : null;
+
+  if (projectScoped) {
+    return (
+      <SettingsPageContainer>
+        {needsAttention}
+        {target !== null && target.projectId !== null ? (
+          <ProjectMcpServers
+            key={target.projectId}
+            environmentId={environmentId}
+            projectId={target.projectId}
+            environmentConfigs={configs}
+            projectConfigs={target.settings.mcpServers}
+            projectEntries={settings?.projectSettingsOverrides[target.projectId]?.mcpServers ?? {}}
+            canEdit={canManage && canWriteSettings && settings !== null}
+            canSwitch={canWriteSettings && settings !== null}
+          />
+        ) : (
+          <SettingsSection id="mcp-servers" title={gt`MCP servers`}>
+            <SettingsRow title={<T>This project has no checkout on the selected environment.</T>} />
+          </SettingsSection>
+        )}
+        {rememberedApprovalsSection}
+      </SettingsPageContainer>
+    );
+  }
+
   return (
     <SettingsPageContainer>
-      {canManage && settings && failures.length > 0 ? (
-        <SettingsSection id="mcp-failures" title={gt`Needs attention`}>
-          {failures.map(
-            ({ name, instanceId, provider, signIn, canDisable, definedBy, projectId }) => {
-              const checkout = projectId ? checkouts.get(projectId) : undefined;
-              const projectTransport = projectId
-                ? settings.projectSettingsOverrides[projectId]?.mcpServers?.[name]?.transport
-                : undefined;
-              const config = definedBy === "settings" ? configOf(configs, name) : undefined;
-              const source = config
-                ? { transport: config.transport }
-                : definedBy === "project" && projectId && projectTransport
-                  ? {
-                      projectId,
-                      projectLabel: checkout?.workspaceRoot ?? projectId,
-                      transport: projectTransport,
-                    }
-                  : definedBy === "agent" && canDisable && !isT3McpServer(settings, name)
-                    ? ("agent" as const)
-                    : null;
-              const path =
-                definedBy === "agent"
-                  ? "disabledAgentMcpServers"
-                  : definedBy === "project"
-                    ? `projectSettingsOverrides.${projectId}.mcpServers.${name}`
-                    : `mcpServers.${name}`;
-              const locked = isManagedSettingPath(policy, path) ? managed : undefined;
-              return (
-                <SettingsRow
-                  key={JSON.stringify([instanceId, name, definedBy, projectId])}
-                  title={
-                    <span className="flex min-w-0 flex-wrap items-center gap-x-2">
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span aria-hidden className="size-2 shrink-0 rounded-full bg-warning" />
-                        <span className="min-w-0 break-all">{name}</span>
-                      </span>
-                      {projectId ? (
-                        <span className="min-w-0 break-all text-xs text-muted-foreground">
-                          {checkout?.label ?? projectId}
-                        </span>
-                      ) : null}
-                    </span>
-                  }
-                  description={
-                    signIn ? (
-                      <span className="flex flex-wrap gap-x-2">
-                        {gt`${{ provider }} needs a sign-in`}
-                        <InlineButton
-                          onClick={() => {
-                            const ref = scopeThreadRef(environmentId, signIn.threadId);
-                            void navigate({
-                              to: "/$environmentId/$threadId",
-                              params: buildThreadRouteParams(
-                                resolveThreadOpenRoute(ref, readThreadShell(ref), false),
-                              ),
-                            });
-                          }}
-                        >{gt`Open thread`}</InlineButton>
-                      </span>
-                    ) : (
-                      gt`Failed to start in ${{ provider }}`
-                    )
-                  }
-                  control={
-                    <div className="flex items-center gap-3">
-                      <McpSessionSignIn
-                        environmentId={environmentId}
-                        server={name}
-                        target={signIn}
-                      />
-                      {source ? (
-                        <EditControl
-                          lockedReason={locked}
-                          disabledReason={
-                            definedBy === "project" && canWriteSettings
-                              ? undefined
-                              : editDisabledReason
-                          }
-                        >
-                          <RemoveMcpServer
-                            environmentId={environmentId}
-                            name={name}
-                            source={source}
-                            disabled={
-                              locked !== undefined ||
-                              (definedBy === "project" ? !canWriteSettings : !canEdit)
-                            }
-                          />
-                        </EditControl>
-                      ) : null}
-                    </div>
-                  }
-                />
-              );
-            },
-          )}
-        </SettingsSection>
-      ) : null}
+      {needsAttention}
       <SettingsSection
         id="mcp-servers"
         title={gt`MCP servers`}
+        description={
+          <T>Every project gets these. A project or thread can switch one on or off for itself.</T>
+        }
         headerAction={
           canManage ? (
             <EditControl lockedReason={addLockedReason} disabledReason={editDisabledReason}>
@@ -303,68 +384,147 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
           configs={configs}
           serversOff={settings?.disabledAgentMcpServers ?? []}
           projectOverrides={settings?.projectSettingsOverrides ?? {}}
-          canSwitch={canWriteSettings && settings !== null && !projectScoped}
+          canSwitch={canWriteSettings && settings !== null}
           canAdd={canEdit}
           addLockedReason={addLockedReason}
           editDisabledReason={editDisabledReason}
           onImport={servers.importServer}
         />
       ) : null}
-      {rememberedApprovals.length > 0 ? (
-        <FoldedSettingsSection
-          id="remembered-tool-approvals"
-          title={m(T3_TOOLS_TITLE)}
-          summary={m(alwaysAllowedCount(rememberedApprovals.length))}
-        >
-          {rememberedApprovals.map((approval) => {
-            const checkout = checkouts.get(approval.projectId)?.label ?? approval.projectId;
-            const provider =
-              settings?.providerInstances[approval.instanceId]?.displayName ??
-              (approval.instanceId === "codex" ? "Codex" : approval.instanceId);
-            const detail = [checkout, provider].join(" · ");
-            return (
-              <SettingsRow
-                key={codexMcpToolApprovalKey(approval)}
-                title={approval.tool}
-                description={detail}
-                control={
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!canWriteSettings}
-                    aria-label={`${gt`Revoke approval for ${{ tool: approval.tool }}`} · ${detail}`}
-                    onClick={() =>
-                      void updateSettings({
-                        environmentId,
-                        input: { patch: { revokeCodexMcpToolApprovals: [approval] } },
-                      })
-                    }
-                  >
-                    <T>Revoke</T>
-                  </Button>
-                }
-              />
-            );
-          })}
-          <div className="flex justify-end px-3 py-2 sm:px-4">
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={!canWriteSettings}
-              onClick={() =>
-                void updateSettings({
-                  environmentId,
-                  input: { patch: { revokeCodexMcpToolApprovals: rememberedApprovals } },
-                })
-              }
-            >
-              <T>Reset all</T>
-            </Button>
-          </div>
-        </FoldedSettingsSection>
-      ) : null}
+      {rememberedApprovalsSection}
       {servers.dialog}
     </SettingsPageContainer>
+  );
+}
+
+/**
+ * A project's MCP servers: the environment's, each switchable for the project alone, and the
+ * project's own, which only its agents get.
+ */
+function ProjectMcpServers({
+  environmentId,
+  projectId,
+  environmentConfigs,
+  projectConfigs,
+  projectEntries,
+  canEdit,
+  canSwitch,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly environmentConfigs: Readonly<Record<string, McpServerConfig>>;
+  /** The project's servers with its overrides applied. */
+  readonly projectConfigs: Readonly<Record<string, McpServerConfig>>;
+  /** The project's own entries: a server it adds has a transport, a switch doesn't. */
+  readonly projectEntries: Readonly<Record<string, McpServerProjectOverride>>;
+  /** Adding a server needs the providers permission too, since it runs a command. */
+  readonly canEdit: boolean;
+  readonly canSwitch: boolean;
+}) {
+  const gt = useGT();
+  const setEnabled = useSetProjectMcpServerEnabled();
+  const names = Object.keys(projectConfigs).toSorted((left, right) => left.localeCompare(right));
+  const dialog = useMcpServerDialog({ environmentId, projectId, names: new Set(names) });
+
+  return (
+    <SettingsSection
+      id="mcp-servers"
+      title={gt`MCP servers`}
+      description={
+        <T>
+          What this project's agents get. Switches here apply to this project only, and a thread can
+          still switch a server on or off for itself.
+        </T>
+      }
+      headerAction={
+        <Button size="sm" variant="outline" disabled={!canEdit} onClick={dialog.add}>
+          <PlusIcon aria-hidden />
+          <T>Add server to project</T>
+        </Button>
+      }
+    >
+      {names.length === 0 ? (
+        <SettingsRow title={<T>No MCP servers</T>} />
+      ) : (
+        names.map((name) => {
+          const config = projectConfigs[name]!;
+          const inherited = environmentConfigs[name];
+          const own = projectEntries[name]?.transport !== undefined;
+          return (
+            <SettingsRow
+              key={name}
+              title={
+                <McpServerTitle
+                  name={name}
+                  icon={undefined}
+                  command={config.transport.type === "stdio"}
+                  dimmed={!config.enabled}
+                />
+              }
+              description={
+                <>
+                  <ServerAddressText summary={mcpServerTransportSummary(config.transport)} />
+                  <span className="text-xs text-muted-foreground">
+                    {own ? (
+                      <T>Only in this project</T>
+                    ) : inherited !== undefined && inherited.enabled !== config.enabled ? (
+                      config.enabled ? (
+                        <T>On here, off for all projects</T>
+                      ) : (
+                        <T>Off here, on for all projects</T>
+                      )
+                    ) : (
+                      <T>Follows all projects</T>
+                    )}
+                  </span>
+                </>
+              }
+              control={
+                <div className="flex items-center gap-1.5">
+                  <Switch
+                    checked={config.enabled}
+                    disabled={!canSwitch}
+                    aria-label={
+                      config.enabled
+                        ? gt`Turn off ${{ server: name }} for this project`
+                        : gt`Turn on ${{ server: name }} for this project`
+                    }
+                    onCheckedChange={(enabled) => setEnabled(name, enabled)}
+                  />
+                  {own ? (
+                    <>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        disabled={!canEdit}
+                        aria-label={gt`Edit ${{ server: name }}`}
+                        onClick={() => dialog.edit(name, config)}
+                      >
+                        <PencilIcon aria-hidden />
+                      </Button>
+                      <RemoveMcpServer
+                        environmentId={environmentId}
+                        name={name}
+                        source={{ projectId, transport: config.transport }}
+                        disabled={!canEdit}
+                        compact
+                      />
+                    </>
+                  ) : (
+                    // Holds the edit and remove buttons' room so every row's switch lines up.
+                    <span aria-hidden className="flex gap-1.5">
+                      <span className="size-8 shrink-0 sm:size-7" />
+                      <span className="size-8 shrink-0 sm:size-7" />
+                    </span>
+                  )}
+                </div>
+              }
+            />
+          );
+        })
+      )}
+      {dialog.dialog}
+    </SettingsSection>
   );
 }
 
@@ -720,6 +880,7 @@ function McpGatewayServerRow({
     reportFailure: false,
   });
   const signOut = useAtomCommand(serverEnvironment.mcpGatewaySignOut, { reportFailure: false });
+  const save = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const [signingOut, setSigningOut] = useState(false);
   const input = { server: server.name };
   const { begin, dialog } = useMcpSignInDialog({
@@ -798,9 +959,38 @@ function McpGatewayServerRow({
       </Button>
     ) : null;
 
+  const setEnabled = async (enabled: boolean) => {
+    if (config === undefined) return;
+    const result = await save({
+      environmentId,
+      input: { patch: { mcpServers: { [server.name]: { ...config, enabled } } } },
+    });
+    if (result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: gt`Couldn't update ${{ server: server.name }}`,
+        description: formatEnvironmentQueryError(result.cause, m),
+      });
+    }
+  };
+
   const actions = !canManage ? null : (
     <div className="flex items-center justify-end gap-1.5">
       {signInControl}
+      {config === undefined ? null : (
+        <EditControl lockedReason={lockedReason} disabledReason={editDisabledReason}>
+          <Switch
+            checked={config.enabled}
+            disabled={!canEdit}
+            aria-label={
+              config.enabled
+                ? gt`Turn off ${{ server: server.name }} for all projects`
+                : gt`Turn on ${{ server: server.name }} for all projects`
+            }
+            onCheckedChange={(enabled) => void setEnabled(enabled)}
+          />
+        </EditControl>
+      )}
       {config === undefined ? (
         <span aria-hidden className="inline-block size-8 shrink-0 sm:size-7" />
       ) : (

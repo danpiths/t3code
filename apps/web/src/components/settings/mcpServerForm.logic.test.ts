@@ -16,13 +16,13 @@ const saved: McpServerConfig = {
 describe("MCP server form", () => {
   it("keeps a saved secret, moves it on a rename, and keeps what the form doesn't edit", () => {
     const draft = draftOf("tracker", saved.transport);
-    expect(configOf(draft, saved)).toEqual(saved);
+    expect(configOf(draft, saved.enabled)).toEqual(saved);
 
     const renamed = {
       ...draft,
       variables: draft.variables.map((variable) => ({ ...variable, name: "X-Api-Key" })),
     };
-    expect(configOf(renamed, saved).transport).toMatchObject({
+    expect(configOf(renamed, saved.enabled).transport).toMatchObject({
       headers: [
         {
           name: "X-Api-Key",
@@ -36,8 +36,8 @@ describe("MCP server form", () => {
   it("keeps arguments exactly unless they're edited", () => {
     const args = ["--label", "", "two\nlines"];
     const draft = draftOf("notes", { type: "stdio", command: "notes-mcp", args, env: [] });
-    expect(configOf(draft).transport).toMatchObject({ args });
-    expect(configOf({ ...draft, args: "--label\nnew" }).transport).toMatchObject({
+    expect(configOf(draft, true).transport).toMatchObject({ args });
+    expect(configOf({ ...draft, args: "--label\nnew" }, true).transport).toMatchObject({
       args: ["--label", "new"],
     });
   });
@@ -55,10 +55,12 @@ describe("MCP server form", () => {
         },
       },
     };
-    expect(configOf(draftOf("gmail", withClient.transport), withClient)).toEqual(withClient);
+    expect(configOf(draftOf("gmail", withClient.transport), withClient.enabled)).toEqual(
+      withClient,
+    );
     const cleared = draftOf("gmail", withClient.transport);
     expect(
-      configOf({ ...cleared, oauth: { ...cleared.oauth, manual: false } }).transport,
+      configOf({ ...cleared, oauth: { ...cleared.oauth, manual: false } }, true).transport,
     ).not.toHaveProperty("oauth");
   });
 

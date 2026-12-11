@@ -74,6 +74,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  LightbulbIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -90,6 +91,7 @@ import {
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
+import { usePromptSuggestionRestore } from "./chat/usePromptSuggestion";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
@@ -476,6 +478,7 @@ function OpenCommandPaletteDialog(props: {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
+  const restorePromptSuggestion = usePromptSuggestionRestore();
   const { environments } = useEnvironments();
   const setEnvironmentPinned = useSetEnvironmentPinned();
   const [workspaceFolder] = useState(() =>
@@ -1568,6 +1571,17 @@ function OpenCommandPaletteDialog(props: {
   };
 
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+
+  if (restorePromptSuggestion !== null) {
+    actionItems.push({
+      kind: "action",
+      value: "action:restore-prompt-suggestion",
+      searchTerms: ["suggestion", "suggested", "prompt", "restore", "undo", "dismissed", "next"],
+      title: gt`Show suggested prompt`,
+      icon: <LightbulbIcon className={ITEM_ICON_CLASS} />,
+      run: async () => restorePromptSuggestion(),
+    });
+  }
 
   if (projects.length > 0) {
     const activeProjectTitle =

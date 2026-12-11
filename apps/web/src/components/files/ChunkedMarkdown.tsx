@@ -2,8 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { classifyMarkdownImageSource } from "@t3tools/client-runtime/markdown-images";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import type { Nodes } from "hast";
-import { useRef, type MouseEvent as ReactMouseEvent } from "react";
+import type { Element as HastElement, Nodes, Root } from "hast";
+import { useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 
 import {
   decodeMarkdownFragmentId,
@@ -24,6 +24,12 @@ import {
   resolveMarkdownFileLinkMeta,
 } from "~/markdown-links";
 import { FileMarkdownPreview, fileMarkdownBaseDir } from "./FileMarkdownPreview";
+import {
+  type FileLineSelectionRange,
+  FileSelectionToolbar,
+  type ResolvedFileSelection,
+  resolveVisibleSelectionPlacement,
+} from "./FileSelectionToolbar";
 import { RenderedMarkdownFind } from "./RenderedMarkdownFind";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 import { createPositionMemory, previewPositionKey } from "./previewPosition";
@@ -234,6 +240,49 @@ export function collectChunkFragments(
   return fragments;
 }
 
+// A piece's parse with source positions, kept only for pieces someone selected text in.
+const sourceTreeByPiece = new WeakMap<object, Root>();
+
+const LINE_BREAK = /\r\n|\r|\n/g;
+
+function countLineBreaks(text: string): number {
+  return text.match(LINE_BREAK)?.length ?? 0;
+}
+
+/**
+ * The first and last text nodes that hold selected, visible text. A drag or triple-click can
+ * leave an end at the edge of the neighbouring block, which must not widen the citation.
+ */
+interface TextPoint {
+  readonly node: Text;
+  readonly offset: number;
+}
+
+function selectedTextEnds(range: Range): { first: TextPoint; last: TextPoint } | null {
+  const root = range.commonAncestorContainer;
+  const walker = root.ownerDocument!.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let first: TextPoint | null = null;
+  let last: TextPoint | null = null;
+  const visit = (node: Text) => {
+    const value = node.nodeValue ?? "";
+    const from = node === range.startContainer ? range.startOffset : 0;
+    const to = node === range.endContainer ? range.endOffset : value.length;
+    if (from >= to || value.slice(from, to).trim() === "") return;
+    if (!range.intersectsNode(node)) return;
+    first ??= { node, offset: from };
+    last = { node, offset: to };
+  };
+  if (root.nodeType === Node.TEXT_NODE) visit(root as Text);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) visit(node as Text);
+  return first && last ? { first, last } : null;
+}
+
+/** Where a comment draft on selected text sits: below that text, kept inside the preview. */
+export interface SelectionCommentAnchor {
+  readonly anchor: { readonly contextElement: Element; getBoundingClientRect(): DOMRect };
+  readonly boundary: HTMLElement;
+}
+
 const savedPositions = createPositionMemory<{
   readonly index: number;
   readonly viewOffset: number;
@@ -356,8 +405,14 @@ export function ChunkedMarkdown(props: {
   readonly onTaskListChange?:
     | ((input: { readonly markerOffset: number; readonly checked: boolean }) => void)
     | undefined;
+  /** Shows Quote (and Comment, when given) for selected text, cited as the file lines it came from. */
+  readonly onQuoteSelection?: ((range: FileLineSelectionRange) => void) | undefined;
+  readonly onCommentSelection?:
+    | ((range: FileLineSelectionRange, anchor: SelectionCommentAnchor) => void)
+    | undefined;
+  readonly selectionActionsDisabled?: boolean | undefined;
 }) {
-  const { chunks, onTaskListChange } = props;
+  const { chunks, onTaskListChange, onQuoteSelection } = props;
   const items: ChunkItem[] = [];
   let start = 0;
   let lines = 0;
@@ -372,6 +427,7 @@ export function ChunkedMarkdown(props: {
     items.push({ kind: "footnotes", index: items.length, section: footnotesSection });
   }
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [selectionContainer, setSelectionContainer] = useState<HTMLDivElement | null>(null);
   const listRef = useRef<LegendListRef | null>(null);
   const math = useClientSettings((settings) => settings.mathRenderingEnabled);
   const config = useAtomValue(serverEnvironment.configValueAtom(props.threadRef.environmentId));
@@ -446,6 +502,168 @@ export function ChunkedMarkdown(props: {
     );
     fragmentsByPiece.set(item.chunk, fragments);
     return fragments;
+  };
+
+  const sourceTree = (item: ChunkItem): Root => {
+    const piece = item.kind === "footnotes" ? props.footnotes : item.chunk;
+    const cached = piece && sourceTreeByPiece.get(piece);
+    if (cached) return cached;
+    const options = { math, breaks: false, escapeHtml: false, insights: false } as const;
+    let tree: Root;
+    if (item.kind === "footnotes") {
+      tree = wordsHast(maskMarkdownFrontmatter(item.section.text), {
+        ...options,
+        extensions: CHUNK_FOOTNOTES_ONLY,
+      });
+    } else {
+      const prepared = prepareMarkdownChunk(
+        item.chunk.text,
+        item.index,
+        props.definitions,
+        props.footnotes,
+      );
+      tree = wordsHast(maskMarkdownFrontmatter(prepared.text), {
+        ...options,
+        extensions: chunkExtensions(prepared.footnotesMode) ?? NO_EXTENSIONS,
+      });
+    }
+    if (piece) sourceTreeByPiece.set(piece, tree);
+    return tree;
+  };
+
+  /**
+   * The file offsets of the source that rendered the text at `point`. Walks down from the
+   * piece's root, pairing DOM elements with the parse's elements while their shape agrees; where
+   * a component changed the markup, the deepest pair that still agreed gives the span.
+   */
+  const sourceSpanAt = (point: TextPoint, side: "start" | "end") => {
+    const element = point.node.parentElement;
+    const row = element?.closest<HTMLElement>("[data-markdown-find-row]");
+    if (!element || !row) return null;
+    const item = items[Number(row.dataset.markdownFindRow)];
+    if (!item) return null;
+
+    if (item.kind === "chunk" && item.chunk.text.length > LARGE_MARKDOWN_CHUNK_MAX_CHARS) {
+      // The raw text is shown as is, so the offset into the shown text is the file offset.
+      const pre = row.querySelector("pre");
+      if (!pre) return null;
+      const before = row.ownerDocument.createRange();
+      before.setStart(pre, 0);
+      before.setEnd(point.node, point.offset);
+      const offset = item.start + Math.min(before.toString().length, item.chunk.text.length);
+      return side === "start"
+        ? { start: offset, end: offset + 1 }
+        : { start: offset - 1, end: offset };
+    }
+
+    let span: { start: number; end: number } | null = null;
+    const markdown = element.closest(".chat-markdown");
+    if (markdown && row.contains(markdown)) {
+      const path: Element[] = [];
+      for (let node: Element | null = element; node !== markdown; node = node.parentElement) {
+        if (!node) return null;
+        path.unshift(node);
+      }
+      let children: ReadonlyArray<Nodes> = sourceTree(item).children;
+      for (const node of path) {
+        const siblings = [...node.parentElement!.children];
+        const parsed = children.filter((child): child is HastElement => child.type === "element");
+        if (siblings.length !== parsed.length) break;
+        const match = parsed[siblings.indexOf(node)];
+        if (!match || match.tagName !== node.localName) break;
+        children = match.children;
+        const start = match.position?.start.offset;
+        const end = match.position?.end.offset;
+        if (start !== undefined && end !== undefined) span = { start, end };
+      }
+    }
+
+    if (item.kind === "footnotes") {
+      if (!span) return null;
+      const start = item.section.fileOffset(span.start);
+      const last = item.section.fileOffset(Math.max(span.start, span.end - 1));
+      return start === null || last === null ? null : { start, end: last + 1 };
+    }
+    const chunkEnd = item.start + item.chunk.text.length;
+    if (!span) return { start: item.start, end: chunkEnd };
+    const { offsetShift } = prepareMarkdownChunk(
+      item.chunk.text,
+      item.index,
+      props.definitions,
+      props.footnotes,
+    );
+    const toFile = (offset: number) =>
+      Math.max(item.start, Math.min(chunkEnd, item.start + offset - offsetShift));
+    return { start: toFile(span.start), end: toFile(span.end) };
+  };
+
+  /** The 1-based line holding file offset `offset`. */
+  const lineAt = (offset: number) => {
+    let line = 1;
+    for (const item of items) {
+      if (item.kind !== "chunk") continue;
+      if (offset <= item.start + item.chunk.text.length) {
+        return line + countLineBreaks(item.chunk.text.slice(0, Math.max(0, offset - item.start)));
+      }
+      line += item.chunk.lines;
+    }
+    return line;
+  };
+
+  const resolveSelection = (): ResolvedFileSelection | null => {
+    const container = containerRef.current;
+    const selection = container?.ownerDocument.getSelection();
+    if (!container || !selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      return null;
+    }
+    const range = selection.getRangeAt(0);
+    if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
+      return null;
+    }
+    const ends = selectedTextEnds(range);
+    if (!ends) return null;
+    const start = sourceSpanAt(ends.first, "start");
+    const end = sourceSpanAt(ends.last, "end");
+    if (!start || !end) return null;
+    const startLine = lineAt(start.start);
+    const endLine = Math.max(startLine, lineAt(Math.max(end.start, end.end - 1)));
+    const placement = resolveVisibleSelectionPlacement(container.getBoundingClientRect(), [
+      ...range.getClientRects(),
+    ]);
+    return placement ? { range: { startLine, endLine }, placement } : null;
+  };
+
+  // The list unmounts pieces far from view and mounts them again, so the anchor is kept as an
+  // offset into its piece's row rather than as the DOM range, which would die with the row.
+  const commentSelection = (range: FileLineSelectionRange) => {
+    const container = containerRef.current;
+    const selected = container?.ownerDocument.getSelection();
+    const domRange = selected && selected.rangeCount > 0 ? selected.getRangeAt(0) : null;
+    const ends = domRange && selectedTextEnds(domRange);
+    const row = ends?.last.node.parentElement?.closest<HTMLElement>("[data-markdown-find-row]");
+    if (!container || !domRange || !row) return;
+    const index = row.dataset.markdownFindRow;
+    const rowRect = row.getBoundingClientRect();
+    const rect = domRange.getBoundingClientRect();
+    const left = rect.left - rowRect.left;
+    const top = rect.top - rowRect.top;
+    selected?.removeAllRanges();
+    props.onCommentSelection?.(range, {
+      boundary: container,
+      anchor: {
+        contextElement: row,
+        getBoundingClientRect: () => {
+          const mounted = container.querySelector(`[data-markdown-find-row="${index}"]`);
+          if (!mounted) {
+            // Far outside every clipping box, so the popup hides until the piece is back.
+            const bounds = container.getBoundingClientRect();
+            return new DOMRect(bounds.left, bounds.top - bounds.height - 10_000, 0, 0);
+          }
+          const now = mounted.getBoundingClientRect();
+          return new DOMRect(now.left + left, now.top + top, rect.width, rect.height);
+        },
+      },
+    });
   };
 
   const handleFragmentClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -528,7 +746,10 @@ export function ChunkedMarkdown(props: {
 
   const list = (
     <div
-      ref={containerRef}
+      ref={(node) => {
+        containerRef.current = node;
+        setSelectionContainer(node);
+      }}
       className="flex min-h-0 flex-1 flex-col"
       onClickCapture={handleFragmentClickCapture}
       onKeyDown={selectRenderedContentOnSelectAll}
@@ -665,6 +886,18 @@ export function ChunkedMarkdown(props: {
       }
     >
       {list}
+      {onQuoteSelection ? (
+        <FileSelectionToolbar
+          container={selectionContainer}
+          disabled={props.selectionActionsDisabled === true}
+          resolveSelection={resolveSelection}
+          onQuote={(range) => {
+            selectionContainer?.ownerDocument.getSelection()?.removeAllRanges();
+            onQuoteSelection(range);
+          }}
+          {...(props.onCommentSelection ? { onComment: commentSelection } : {})}
+        />
+      ) : null}
     </RenderedMarkdownFind>
   );
 }
