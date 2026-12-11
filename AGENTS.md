@@ -1,5 +1,18 @@
 # T3 Code
 
+## This checkout: Dan's custom frontend
+
+This is Dan's fork, used as the custom frontend for his everyday T3 Code desktop app. His app loads the web UI from a Vite dev server in this checkout, so your edits show up in his real window as you make them. These rules take precedence over the upstream sections below wherever they conflict.
+
+- **Work here, not in a worktree.** Edit this checkout directly. Its dev server is what the app loads, so changes in another worktree are invisible to it.
+- **The frontend server is `vp run dev:web` on `http://127.0.0.1:5733/`.** It runs Vite only, with no backend. The desktop app supplies the backend.
+- **Before you change UI code, check whether that server is up.** Run `curl -sf -o /dev/null http://127.0.0.1:5733/ && echo up`.
+  - If it's up, just make your edits. Vite picks them up and the app hot-reloads. Don't restart it or start a second one.
+  - If it's down, start it in a Rex pane in this chat's Rex session, following the Rex rules in your global instructions. Run `T3CODE_PORT_OFFSET=0 direnv exec . vp run dev:web` from the repo root, with `--env PATH --env HOME` and `--keep-open`. Don't use `--interactive`: it reads `~/.zshrc`, and the pane dies with SIGUSR1. `T3CODE_PORT_OFFSET=0` pins the port to 5733, which is the URL the app remembers. Starting this server is pre-approved for this checkout. When it's ready, tell Dan to switch to it with View → Use Custom Frontend… → `http://127.0.0.1:5733/` → Trust and Use.
+- **Dan's app is the integrated check.** Don't launch `test-t3-app`, `vp run dev`, or any other backend or desktop instance to verify UI changes. Say what changed and where to look in his window. Do run focused `vp run typecheck` and `vp test run <files>` where they apply.
+- **Run tools through the dev shell.** Use `direnv exec . <command>` from the repo root. The flake lives in `.dev-shell/` and is deliberately untracked.
+- **Branches.** Local `main` tracks `upstream/main` (pingdotgg/t3code). `origin` is Dan's fork. Never push to `upstream`.
+
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx, GitHub Copilot) and serves web, desktop, and mobile clients.
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.

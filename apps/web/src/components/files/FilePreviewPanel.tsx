@@ -95,6 +95,7 @@ import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import type { ChatFileAttachment } from "~/types";
 import { isHostPath } from "@t3tools/shared/path";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import { Popover, PopoverPopup } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
@@ -124,7 +125,7 @@ import FileBrowserPanel from "./FileBrowserPanel";
 import { FileExplorerPane } from "./FileExplorerPane";
 import { FileBreadcrumbs } from "./FileBreadcrumbs";
 import { breadcrumbPathOf, retainedBreadcrumbTrail, trailChildOf } from "./filePath";
-import { ChunkedMarkdown } from "./ChunkedMarkdown";
+import { ChunkedMarkdown, type SelectionCommentAnchor } from "./ChunkedMarkdown";
 import { markdownPieces } from "./markdownPieces";
 import { createPositionMemory, PreviewPositionKey, previewPositionKey } from "./previewPosition";
 import {
@@ -1508,8 +1509,10 @@ function EditableFileSurface({
 
 function RenderedMarkdownSurface({
   environmentId,
+  projectId,
   cwd,
   relativePath,
+  composerDraftTarget,
   contents,
   threadRef,
   workspaceMutationId,
@@ -1518,7 +1521,6 @@ function RenderedMarkdownSurface({
 }: Omit<
   EditableFileSurfaceProps,
   | "resolvedTheme"
-  | "composerDraftTarget"
   | "revealLine"
   | "revealRequestId"
   | "wordWrap"
@@ -1542,17 +1544,105 @@ function RenderedMarkdownSurface({
         setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, currentContents);
         changeFileSaveSession(saveTarget, nextContents);
       };
+  const gt = useGT();
+  const messages = useMessages();
+  const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
+  const [comment, setComment] = useState<{
+    readonly range: FileLineSelectionRange;
+    readonly anchor: SelectionCommentAnchor;
+  } | null>(null);
+  const [commentText, setCommentText] = useState("");
+  const cite = (range: FileLineSelectionRange, text: string) => {
+    addReviewComment(
+      composerDraftTarget,
+      buildFileReviewComment({
+        id: nextFileCommentId(),
+        filePath: relativePath,
+        startLine: range.startLine,
+        endLine: range.endLine,
+        text,
+        contents,
+      }),
+    );
+  };
+  const closeComment = () => {
+    setComment(null);
+    setCommentText("");
+  };
+  const submitComment = (text: string) => {
+    if (comment) cite(comment.range, text);
+    closeComment();
+  };
+  const rangeLabel = comment
+    ? formatFileCommentRange(comment.range.startLine, comment.range.endLine, messages)
+    : "";
 
   return (
-    <ChunkedMarkdown
-      text={contents}
-      pieces={markdownPieces(contents, math)}
-      cwd={cwd}
-      relativePath={relativePath}
-      threadRef={threadRef}
-      workspaceMutationId={workspaceMutationId}
-      onTaskListChange={onTaskListChange}
-    />
+    <>
+      <ChunkedMarkdown
+        text={contents}
+        pieces={markdownPieces(contents, math)}
+        cwd={cwd}
+        relativePath={relativePath}
+        threadRef={threadRef}
+        workspaceMutationId={workspaceMutationId}
+        onTaskListChange={onTaskListChange}
+        onQuoteSelection={(range) => cite(range, "")}
+        onCommentSelection={(range, anchor) => setComment({ range, anchor })}
+        selectionActionsDisabled={comment !== null}
+      />
+      <Popover
+        open={comment !== null}
+        onOpenChange={(open, eventDetails) => {
+          if (open) return;
+          // Like the source view's draft, a click elsewhere keeps a comment that has text.
+          if (eventDetails.reason !== "escape-key" && commentText.trim() !== "") {
+            eventDetails.cancel();
+            return;
+          }
+          closeComment();
+        }}
+      >
+        {comment ? (
+          <PopoverPopup
+            anchor={comment.anchor.anchor}
+            collisionBoundary={comment.anchor.boundary}
+            side="bottom"
+            align="start"
+            width="md"
+            padding="none"
+            initialFocus={false}
+            aria-label={gt`Comment on selection`}
+          >
+            <div className="flex flex-col pt-2">
+              <p className="px-3 text-xs text-muted-foreground">{rangeLabel}</p>
+              <DiffCommentAnnotation
+                environmentId={environmentId}
+                projectId={projectId}
+                ownerKey={JSON.stringify([
+                  environmentId,
+                  composerDraftTarget,
+                  relativePath,
+                  rangeLabel,
+                ])}
+                kind="draft"
+                rangeLabel={rangeLabel}
+                text={commentText}
+                onTextChange={setCommentText}
+                onCancel={closeComment}
+                onComment={submitComment}
+                secondaryAction={{
+                  label: gt({ context: "verb, quotes selected code into the prompt" })`Quote`,
+                  icon: <QuoteIcon className="size-3" aria-hidden="true" />,
+                  allowEmpty: true,
+                  onAction: submitComment,
+                }}
+              />
+            </div>
+          </PopoverPopup>
+        ) : null}
+      </Popover>
+    </>
   );
 }
 
@@ -2423,7 +2513,9 @@ function FilePreviewPanelContent({
               <RenderedMarkdownSurface
                 key={relativePath}
                 environmentId={environmentId}
+                projectId={projectId}
                 cwd={cwd}
+                composerDraftTarget={composerDraftTarget}
                 relativePath={relativePath}
                 threadRef={threadRef}
                 contents={file.data.contents}

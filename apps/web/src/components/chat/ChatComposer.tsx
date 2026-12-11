@@ -321,7 +321,7 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 
-import { ArrowRightIcon, BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
+import { ArrowRightIcon, BuildingIcon, LightbulbIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { openAssistantCitation, sideChatParentId } from "../../lib/assistantCitationNavigation";
@@ -416,7 +416,11 @@ import {
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
-import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
+import {
+  promptSuggestionToAccept,
+  publishPromptSuggestionRestore,
+  usePromptSuggestion,
+} from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
@@ -3324,15 +3328,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const expandMobileComposerStable = useStableCallback(expandMobileComposer);
 
   // Escape dismisses the suggestion so Tab moves focus again.
-  const { suggestion: promptSuggestion, dismiss: dismissPromptSuggestion } = usePromptSuggestion(
-    environmentId,
-    activeThread,
-    activeThreadRuns,
-  );
+  const {
+    suggestion: promptSuggestion,
+    dismissedSuggestion: dismissedPromptSuggestion,
+    dismiss: dismissPromptSuggestion,
+    restore: restorePromptSuggestion,
+  } = usePromptSuggestion(environmentId, activeThread, activeThreadRuns);
   // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
-  const offeredPromptSuggestion =
+  const promptSuggestionAllowed =
     phase !== "running" &&
     !isSendBusy &&
     !freshSessionArmed &&
@@ -3341,9 +3346,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !isComposerApprovalState &&
     !activePendingProgress &&
     !projectSelectionRequired &&
-    !showProviderUnavailable
-      ? promptSuggestion
-      : null;
+    !showProviderUnavailable;
+  const offeredPromptSuggestion = promptSuggestionAllowed ? promptSuggestion : null;
+  const canRestorePromptSuggestion = promptSuggestionAllowed && dismissedPromptSuggestion !== null;
+  const restorePromptSuggestionAndFocus = useStableCallback(() => {
+    restorePromptSuggestion();
+    composerEditorRef.current?.focusAtEnd();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- offers the command palette action only while the main composer's dismissed suggestion can come back
+  useEffect(() => {
+    if (!canRestorePromptSuggestion || hiddenThread || backgroundThread) return;
+    return publishPromptSuggestionRestore(restorePromptSuggestionAndFocus);
+  }, [backgroundThread, canRestorePromptSuggestion, hiddenThread, restorePromptSuggestionAndFocus]);
 
   const canRecallPromptHistory = useStableCallback(
     (targetKey: string, edge: "start" | "end") =>
@@ -5455,6 +5469,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           >
                             <ArrowRightIcon className="size-3.5" />
                           </span>
+                        </button>
+                      ) : canRestorePromptSuggestion && !backgroundThread ? (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={gt`Show suggested prompt`}
+                          className="pointer-events-auto relative ms-2 inline-flex h-5 cursor-pointer items-center gap-1 rounded-full border border-foreground/15 px-2 align-middle text-xs text-muted-foreground transition-colors hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2"
+                          onPointerDown={(event) => event.preventDefault()}
+                          onClick={restorePromptSuggestionAndFocus}
+                        >
+                          <LightbulbIcon aria-hidden="true" className="size-3" />
+                          {gt`Suggestion`}
                         </button>
                       ) : undefined
                     }

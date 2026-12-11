@@ -21,6 +21,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
+import { ThreadMcpServersPanel } from "./ThreadMcpServersPanel";
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,
@@ -322,6 +323,13 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           servers:
             density === "full" && !props.draftId && visible.servers ? (
               <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />
+            ) : null,
+          mcpServers:
+            density === "full" && !props.draftId && visible.mcpServers ? (
+              <ThreadMcpServersPanel
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+              />
             ) : null,
           automations:
             density === "full" && !props.draftId && visible.automations ? (

@@ -18,6 +18,35 @@ const subscribeDismissed = (listener: () => void) => {
 };
 const readDismissed = () => dismissedKeys;
 const dismissKey = (environmentId: EnvironmentId, runId: RunId) => `${environmentId}\u0000${runId}`;
+const setDismissedKeys = (next: ReadonlySet<string>) => {
+  dismissedKeys = next;
+  for (const listener of listeners) listener();
+};
+
+// The main composer's way to bring back its dismissed suggestion, read by the command palette.
+let restoreAction: (() => void) | null = null;
+const restoreListeners = new Set<() => void>();
+
+/** Publishes `restore` while the main composer has a dismissed suggestion it could show again. */
+export function publishPromptSuggestionRestore(restore: () => void): () => void {
+  restoreAction = restore;
+  for (const listener of restoreListeners) listener();
+  return () => {
+    if (restoreAction !== restore) return;
+    restoreAction = null;
+    for (const listener of restoreListeners) listener();
+  };
+}
+
+export function usePromptSuggestionRestore(): (() => void) | null {
+  return useSyncExternalStore(
+    (listener) => {
+      restoreListeners.add(listener);
+      return () => restoreListeners.delete(listener);
+    },
+    () => restoreAction,
+  );
+}
 
 /**
  * The suggestion to insert when Tab or the hint accepts it. The hint unmounts a render after
@@ -35,7 +64,12 @@ export function usePromptSuggestion(
   environmentId: EnvironmentId,
   thread: Thread | undefined,
   runs: ReadonlyArray<OrchestrationV2Run>,
-): { readonly suggestion: string | null; readonly dismiss: () => void } {
+): {
+  readonly suggestion: string | null;
+  readonly dismissedSuggestion: string | null;
+  readonly dismiss: () => void;
+  readonly restore: () => void;
+} {
   // Older servers decode the missing setting as false, so true also proves the method exists.
   const enabled = useServerConfigs().get(environmentId)?.settings.promptSuggestionsEnabled === true;
   const { data } = useEnvironmentQuery(
@@ -49,13 +83,20 @@ export function usePromptSuggestion(
   );
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed);
   const offered = offeredPromptSuggestion(data, thread?.latestRun, runs);
+  const key = offered ? dismissKey(environmentId, offered.runId) : null;
+  const isDismissed = key !== null && dismissed.has(key);
   return {
-    suggestion:
-      offered && !dismissed.has(dismissKey(environmentId, offered.runId)) ? offered.text : null,
+    suggestion: offered && !isDismissed ? offered.text : null,
+    dismissedSuggestion: offered && isDismissed ? offered.text : null,
     dismiss: () => {
-      if (offered === null) return;
-      dismissedKeys = new Set(dismissedKeys).add(dismissKey(environmentId, offered.runId));
-      for (const listener of listeners) listener();
+      if (key === null) return;
+      setDismissedKeys(new Set(dismissedKeys).add(key));
+    },
+    restore: () => {
+      if (key === null || !dismissedKeys.has(key)) return;
+      const next = new Set(dismissedKeys);
+      next.delete(key);
+      setDismissedKeys(next);
     },
   };
 }
