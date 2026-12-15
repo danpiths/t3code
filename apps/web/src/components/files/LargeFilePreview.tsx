@@ -5,6 +5,7 @@ import { useGT } from "gt-react";
 import { lazy, Suspense, useImperativeHandle, type RefObject } from "react";
 
 import { ChunkedMarkdown } from "./ChunkedMarkdown";
+import type { FileLineSelectionRange } from "./FileSelectionToolbar";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 import { countLineBreaks, useFullFileMarkdown, useFullFileText } from "./fullFileText";
 import { FULL_TEXT_MAX_BYTES } from "./largeTextProtocol";
@@ -89,6 +90,12 @@ function MarkdownText(
       relativePath={props.name}
       threadRef={props.threadRef}
       workspaceMutationId={props.workspaceMutationId}
+      {...(props.onQuoteSelection
+        ? {
+            onQuoteSelection: (range: FileLineSelectionRange) =>
+              props.onQuoteSelection?.({ ...range, contents: props.file.text }),
+          }
+        : {})}
     />
   );
 }

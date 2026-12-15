@@ -27,6 +27,7 @@ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeConte
 import {
   createScopedSettingsWriter,
   pendingScopedWritesAtom,
+  planProjectMcpServerSwitch,
   planProjectOverridesClear,
   planScopedSettingsClear,
   planScopedSettingsPatch,
@@ -187,6 +188,15 @@ export function useClearProjectOverrides() {
       planProjectOverridesClear(current, entries, keys, field, m),
     );
   };
+}
+
+/** Switches one MCP server on or off for the selected project's checkouts. */
+export function useSetProjectMcpServerEnabled() {
+  const m = useMessages();
+  const { scope, environments } = useSettingsScope();
+  const run = useRunScopedPlan();
+  return (name: string, enabled: boolean) =>
+    run(environments, (current) => planProjectMcpServerSwitch(scope, current, name, enabled, m));
 }
 
 export function useScopedSettingsWriteAllowed() {
