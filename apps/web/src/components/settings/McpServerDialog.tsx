@@ -16,7 +16,11 @@ import {
   type McpServerFormMode,
   type McpVariableDraft,
 } from "@t3tools/client-runtime/mcp-server-form";
-import { canSetMcpStartup } from "@t3tools/client-runtime/tools-settings";
+import {
+  canSetMcpStartup,
+  projectMcpServerConfigs,
+  saveMcpServerPatch,
+} from "@t3tools/client-runtime/tools-settings";
 import type { AgentMcpServer, McpServerConfig } from "@t3tools/contracts/agentTools";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { useAtomValue } from "@effect/atom-react";
@@ -47,9 +51,14 @@ import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 import { ArgumentRows } from "./ArgumentRows";
 
-/** Adding, editing and importing an environment's MCP servers, which every agent there gets. */
+/**
+ * Adding, editing and importing MCP servers: the environment's, which every agent there gets, or
+ * one project's own, which only that project's agents get.
+ */
 export function useMcpServerDialog(options: {
   readonly environmentId: EnvironmentId;
+  /** Adds go to this project's own servers instead of the environment's. */
+  readonly addToProject?: ProjectId | undefined;
   /** After a server is added, by hand or from an agent's config. */
   readonly onAdded?: (name: string, config: McpServerConfig) => void;
 }) {
@@ -73,6 +82,7 @@ export function useMcpServerDialog(options: {
             key={session.id}
             mode={session.mode}
             environmentId={options.environmentId}
+            addToProject={options.addToProject}
             {...(options.onAdded === undefined ? {} : { onAdded: options.onAdded })}
             // A save that finishes after this dialog was replaced leaves the new one open.
             onClose={() => setSession((current) => (current?.id === session.id ? null : current))}
@@ -93,11 +103,13 @@ export function useMcpServerDialog(options: {
 function McpServerForm({
   mode,
   environmentId,
+  addToProject,
   onAdded,
   onClose,
 }: {
   readonly mode: McpServerFormMode;
   readonly environmentId: EnvironmentId;
+  readonly addToProject: ProjectId | undefined;
   readonly onAdded?: (name: string, config: McpServerConfig) => void;
   readonly onClose: () => void;
 }) {
@@ -107,9 +119,24 @@ function McpServerForm({
   const save = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const signOut = useAtomCommand(serverEnvironment.mcpGatewaySignOut, { reportFailure: false });
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
-  const names = new Set(Object.keys(siblingServers(settings, mode)));
+  const projectAdd = mode.kind === "add" ? addToProject : undefined;
+  const names = new Set(
+    Object.keys(
+      projectAdd === undefined
+        ? siblingServers(settings, mode)
+        : projectMcpServerConfigs(settings, projectAdd),
+    ),
+  );
   const [draft, setDraft] = useState(() => initialDraft(mode, settings));
   const canSetStartup = canSetMcpStartup(useManagedPolicy(environmentId));
+  // An import is off only when every agent that names it has it switched off.
+  const [enabled, setEnabled] = useState(
+    mode.kind === "edit"
+      ? mode.config.enabled
+      : mode.kind === "import"
+        ? mode.server.sources.some((source) => source.disabled !== true)
+        : true,
+  );
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -134,9 +161,38 @@ function McpServerForm({
     if (removed || draftProblem(draft, taken) !== undefined) return;
     setSaving(true);
     setFailure(null);
+    const trimmed = draft.name.trim();
     const { name, config, result } = await saveServerDraft(mode, draft, {
       signOut: (input) => signOut({ environmentId, input }),
-      save: (patch) => save({ environmentId, input: { patch } }),
+      // The form's switch decides on or off, whatever the mode would carry over.
+      save: (patch) => {
+        const own = patch.setProjectMcpServer;
+        if (own !== undefined) {
+          const server = { ...own.server, enabled };
+          return save({
+            environmentId,
+            input: { patch: { ...patch, setProjectMcpServer: { ...own, server } } },
+          });
+        }
+        const saved = patch.mcpServers?.[trimmed];
+        if (saved == null) return save({ environmentId, input: { patch } });
+        const server = { ...saved, enabled };
+        const eager = patch.setMcpServerEager?.eager;
+        return save({
+          environmentId,
+          input: {
+            patch:
+              projectAdd === undefined
+                ? { ...patch, mcpServers: { [trimmed]: server } }
+                : // A server added from a project's view is only that project's.
+                  saveMcpServerPatch(
+                    trimmed,
+                    eager === undefined ? server : { ...server, eager },
+                    projectAdd,
+                  ),
+          },
+        });
+      },
       hasServer: (server) =>
         Object.hasOwn(
           siblingServers(
@@ -179,7 +235,11 @@ function McpServerForm({
           {mode.kind === "import" ? (
             <T>Every agent gets it from T3 Code. The agent's own config stays as it is.</T>
           ) : (
-            m(mode.kind === "edit" && mode.projectId ? PROJECT_AGENTS_NOTE : EVERY_AGENT_NOTE)
+            m(
+              (mode.kind === "edit" && mode.projectId) || projectAdd !== undefined
+                ? PROJECT_AGENTS_NOTE
+                : EVERY_AGENT_NOTE,
+            )
           )}
         </DialogDescription>
       </DialogHeader>
@@ -418,6 +478,17 @@ function McpServerForm({
               ) : null}
             </div>
           ) : null}
+          <label className="flex items-center justify-between gap-4 text-sm">
+            <span className="grid gap-0.5">
+              <span className="font-medium">
+                <T>On by default</T>
+              </span>
+              <span className="text-xs font-normal text-muted-foreground">
+                <T>When off, a project or thread can still turn it on.</T>
+              </span>
+            </span>
+            <Switch checked={enabled} onCheckedChange={setEnabled} />
+          </label>
           {mode.kind === "import" && mode.server.dropped.length > 0 ? (
             <p className="text-xs text-muted-foreground">
               {gt`T3 Code doesn't keep these settings: ${{ settings: mode.server.dropped.join(", ") }}.`}

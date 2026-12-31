@@ -21,6 +21,7 @@ export const THREAD_DETAILS_ITEMS = [
     label: msg({ context: "thread details item: running dev servers" })`Servers`,
     defaultVisible: true,
   },
+  { id: "mcpServers", label: msg("MCP servers"), defaultVisible: true },
   { id: "automations", label: msg("Automations"), defaultVisible: true },
   {
     id: "lineage",
@@ -103,6 +104,7 @@ export const THREAD_DETAILS_BLOCKS = [
     group: null,
     label: msg({ context: "thread details item: running dev servers" })`Servers`,
   },
+  { id: "mcpServers", group: null, label: msg("MCP servers") },
   { id: "automations", group: null, label: msg("Automations") },
   { id: "relationships", group: null, label: msg("Lineage and side chats") },
   { id: "tasks", group: null, label: msg("Agent tasks") },

@@ -516,6 +516,53 @@ export function planProjectOverridesClear(
   };
 }
 
+/**
+ * Switches one MCP server on or off for the scope's projects. A project's own server keeps its
+ * transport; an inherited one stores only `enabled`, and only while it differs from the
+ * environment's. The generic patch can't do this: it would copy every server's transport in.
+ */
+export function planProjectMcpServerSwitch(
+  scope: ResolvedSettingsScope,
+  environments: readonly ScopedSettingsEnvironment[],
+  name: string,
+  enabled: boolean,
+  m: M = mSource,
+) {
+  const serverWrites =
+    scope.kind === "project" || scope.kind === "checkout"
+      ? projectOverrideWrites(scope, environments, (settings, projectId) => {
+          const current = settings.projectSettingsOverrides[projectId] ?? {};
+          const { [name]: own, ...others } = current.mcpServers ?? {};
+          const inherited = settings.mcpServers[name];
+          if (own?.transport === undefined && inherited === undefined) {
+            return Object.keys(current).length === 0 ? null : current;
+          }
+          const mcpServers =
+            own?.transport !== undefined
+              ? { ...others, [name]: { ...own, enabled } }
+              : enabled === inherited?.enabled
+                ? others
+                : { ...others, [name]: { enabled } };
+          const { mcpServers: _previous, ...rest } = current;
+          const next = Object.keys(mcpServers).length === 0 ? rest : { ...rest, mcpServers };
+          return Object.keys(next).length === 0 ? null : next;
+        })
+      : [];
+  return {
+    clientPatch: {} as ClientSettingsPatch,
+    hasClientWrite: false,
+    serverWrites,
+    unavailableReason:
+      serverWrites.length > 0
+        ? null
+        : m(
+            msg(
+              "Connect the selected checkouts, or update their environments, to save a project override.",
+            ),
+          ),
+  };
+}
+
 type ScopedSettingsPlan = ReturnType<typeof planScopedSettingsPatch>;
 
 type ScopedSettingsPersistServer = (input: {
